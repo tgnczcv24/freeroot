@@ -1,84 +1,166 @@
 #!/bin/sh
 
 ROOTFS_DIR=$(pwd)
-export PATH=$PATH:~/.local/usr/bin
+export PATH="$PATH:$HOME/.local/usr/bin"
+
 max_retries=50
-timeout=1
+timeout=10
 ARCH=$(uname -m)
 
 if [ "$ARCH" = "x86_64" ]; then
-  ARCH_ALT=amd64
+    ARCH_ALT="amd64"
 elif [ "$ARCH" = "aarch64" ]; then
-  ARCH_ALT=arm64
+    ARCH_ALT="arm64"
 else
-  printf "Unsupported CPU architecture: ${ARCH}"
-  exit 1
+    echo "Unsupported CPU architecture: $ARCH"
+    exit 1
 fi
 
-if [ ! -e $ROOTFS_DIR/.installed ]; then
-  echo "#######################################################################################"
-  echo "#"
-  echo "#                                      Foxytoux INSTALLER"
-  echo "#"
-  echo "#                           Copyright (C) 2024, RecodeStudios.Cloud"
-  echo "#"
-  echo "#"
-  echo "#######################################################################################"
+PROOT="$ROOTFS_DIR/usr/local/bin/proot"
+ROOTFS_URL="http://cdimage.ubuntu.com/ubuntu-base/releases//26.10/release/snapshot-1/ubuntu-base-26.10-snapshot1-base-${ARCH_ALT}.tar.gz"
 
-  read -p "Do you want to install Ubuntu? (YES/no): " install_ubuntu
-fi
+# --------------------------------------------------
+# Kiểm tra rootfs hiện tại
+# --------------------------------------------------
 
-case $install_ubuntu in
-  [yY][eE][sS])
-    wget --tries=$max_retries --timeout=$timeout --no-hsts -O /tmp/rootfs.tar.gz \
-      "http://cdimage.ubuntu.com/ubuntu-base/releases/26.10/release/snapshot-2/ubuntu-base-26.10-snapshot2-base-base-${ARCH_ALT}.tar.gz"
-    tar -xf /tmp/rootfs.tar.gz -C $ROOTFS_DIR
-    ;;
-  *)
-    echo "Skipping Ubuntu installation."
-    ;;
-esac
+if [ -f "$ROOTFS_DIR/.installed" ] && \
+   [ -x "$ROOTFS_DIR/bin/sh" ] && \
+   [ -d "$ROOTFS_DIR/root" ] && \
+   [ -x "$PROOT" ]; then
 
-if [ ! -e $ROOTFS_DIR/.installed ]; then
-  mkdir $ROOTFS_DIR/usr/local/bin -p
-  wget --tries=$max_retries --timeout=$timeout --no-hsts -O $ROOTFS_DIR/usr/local/bin/proot "https://raw.githubusercontent.com/foxytouxxx/freeroot/main/proot-${ARCH}"
+    echo "Rootfs đã được cài đặt và kiểm tra OK."
+else
 
-  while [ ! -s "$ROOTFS_DIR/usr/local/bin/proot" ]; do
-    rm $ROOTFS_DIR/usr/local/bin/proot -rf
-    wget --tries=$max_retries --timeout=$timeout --no-hsts -O $ROOTFS_DIR/usr/local/bin/proot "https://raw.githubusercontent.com/foxytouxxx/freeroot/main/proot-${ARCH}"
+    echo "Rootfs chưa hoàn chỉnh hoặc bị lỗi."
+    echo "Đang cài đặt Ubuntu Base..."
 
-    if [ -s "$ROOTFS_DIR/usr/local/bin/proot" ]; then
-      chmod 755 $ROOTFS_DIR/usr/local/bin/proot
-      break
+    rm -f "$ROOTFS_DIR/.installed"
+
+    # Tạo thư mục chứa PRoot
+    mkdir -p "$ROOTFS_DIR/usr/local/bin"
+
+    # --------------------------------------------------
+    # Tải Ubuntu Base
+    # --------------------------------------------------
+
+    echo "Đang tải Ubuntu Base $ARCH_ALT..."
+
+    rm -f /tmp/rootfs.tar.gz
+
+    wget \
+        --tries="$max_retries" \
+        --timeout="$timeout" \
+        --no-hsts \
+        -O /tmp/rootfs.tar.gz \
+        "$ROOTFS_URL" || {
+            echo "LỖI: Không tải được Ubuntu Base."
+            exit 1
+        }
+
+    # --------------------------------------------------
+    # Giải nén Ubuntu
+    # --------------------------------------------------
+
+    echo "Đang giải nén Ubuntu..."
+
+    tar -xzf /tmp/rootfs.tar.gz -C "$ROOTFS_DIR" || {
+        echo "LỖI: Giải nén Ubuntu thất bại."
+        rm -f /tmp/rootfs.tar.gz
+        exit 1
+    }
+
+    # --------------------------------------------------
+    # Tải PRoot nếu chưa có
+    # --------------------------------------------------
+
+    if [ "$ARCH" = "x86_64" ]; then
+        PROOT_URL="https://raw.githubusercontent.com/foxytouxxx/freeroot/main/proot-x86_64"
+    else
+        PROOT_URL="https://raw.githubusercontent.com/foxytouxxx/freeroot/main/proot-aarch64"
     fi
 
-    chmod 755 $ROOTFS_DIR/usr/local/bin/proot
-    sleep 1
-  done
+    if [ ! -x "$PROOT" ]; then
+        echo "Đang tải PRoot..."
 
-  chmod 755 $ROOTFS_DIR/usr/local/bin/proot
+        wget \
+            --tries="$max_retries" \
+            --timeout="$timeout" \
+            --no-hsts \
+            -O "$PROOT" \
+            "$PROOT_URL" || {
+                echo "LỖI: Không tải được PRoot."
+                exit 1
+            }
+
+        chmod 755 "$PROOT"
+    fi
+
+    # --------------------------------------------------
+    # Kiểm tra rootfs
+    # --------------------------------------------------
+
+    echo "Đang kiểm tra Ubuntu rootfs..."
+
+    if [ ! -x "$ROOTFS_DIR/bin/sh" ]; then
+        echo "LỖI: Ubuntu rootfs không có /bin/sh."
+        echo "Rootfs có thể đã tải hoặc giải nén không đầy đủ."
+        exit 1
+    fi
+
+    # /root phải tồn tại vì PRoot sẽ dùng -w /root
+    mkdir -p "$ROOTFS_DIR/root"
+
+    # DNS
+    if [ -d "$ROOTFS_DIR/etc" ]; then
+        printf '%s\n' \
+            'nameserver 1.1.1.1' \
+            'nameserver 1.0.0.1' \
+            > "$ROOTFS_DIR/etc/resolv.conf"
+    fi
+
+    # Xóa file tạm
+    rm -f /tmp/rootfs.tar.gz
+
+    # Chỉ đánh dấu installed SAU KHI mọi thứ OK
+    touch "$ROOTFS_DIR/.installed"
+
+    echo "Ubuntu rootfs đã cài đặt thành công."
 fi
 
-if [ ! -e $ROOTFS_DIR/.installed ]; then
-  printf "nameserver 1.1.1.1\nnameserver 1.0.0.1" > ${ROOTFS_DIR}/etc/resolv.conf
-  rm -rf /tmp/rootfs.tar.xz /tmp/sbin
-  touch $ROOTFS_DIR/.installed
+# --------------------------------------------------
+# Kiểm tra lần cuối trước khi chạy
+# --------------------------------------------------
+
+if [ ! -x "$ROOTFS_DIR/bin/sh" ]; then
+    echo "LỖI: Không tìm thấy $ROOTFS_DIR/bin/sh"
+    exit 1
 fi
 
-CYAN='\e[0;36m'
-WHITE='\e[0;37m'
+if [ ! -x "$PROOT" ]; then
+    echo "LỖI: Không tìm thấy PRoot."
+    exit 1
+fi
 
-RESET_COLOR='\e[0m'
+mkdir -p "$ROOTFS_DIR/root"
 
-display_gg() {
-  echo -e "${WHITE}___________________________________________________${RESET_COLOR}"
-  echo -e ""
-  echo -e "           ${CYAN}-----> Mission Completed ! <----${RESET_COLOR}"
-}
+echo
+echo "=========================================="
+echo " Ubuntu PRoot"
+echo " Architecture: $ARCH"
+echo " Rootfs:       $ROOTFS_DIR"
+echo "=========================================="
+echo
 
-clear
-display_gg
+# --------------------------------------------------
+# Khởi động PRoot
+# --------------------------------------------------
 
-$ROOTFS_DIR/usr/local/bin/proot \
-  --rootfs="${ROOTFS_DIR}" \
-  -0 -w "/root" -b /dev -b /sys -b /proc -b /etc/resolv.conf --kill-on-exit
+exec "$PROOT" \
+    --rootfs="$ROOTFS_DIR" \
+    -0 \
+    -w "/root" \
+    -b /dev \
+    -b /sys \
+    -b /proc \
+    -b /etc/resolv.conf \
+    --kill-on-exit
